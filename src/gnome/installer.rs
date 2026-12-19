@@ -12,6 +12,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use zbus::{Connection, Proxy, block_on};
+
 /// UUID of the embedded extension (its install directory name).
 pub(crate) const EXTENSION_UUID: &str = "copycopy@sincekmori.github.io";
 
@@ -175,20 +177,18 @@ fn enable_extension() -> Result<(), String> {
 /// failure — no session bus, no shell on it, extension not scanned yet — and
 /// sends the caller down the gsettings path.
 fn enable_via_shell() -> bool {
-    let Ok(connection) = zbus::blocking::Connection::session() else {
-        return false;
-    };
-    let Ok(proxy) = zbus::blocking::Proxy::new(
-        &connection,
-        "org.gnome.Shell.Extensions",
-        "/org/gnome/Shell/Extensions",
-        "org.gnome.Shell.Extensions",
-    ) else {
-        return false;
-    };
-    proxy
-        .call::<_, _, bool>("EnableExtension", &(EXTENSION_UUID,))
-        .unwrap_or(false)
+    async fn enable() -> zbus::Result<bool> {
+        let connection = Connection::session().await?;
+        let proxy = Proxy::new(
+            &connection,
+            "org.gnome.Shell.Extensions",
+            "/org/gnome/Shell/Extensions",
+            "org.gnome.Shell.Extensions",
+        )
+        .await?;
+        proxy.call("EnableExtension", &(EXTENSION_UUID,)).await
+    }
+    block_on(enable()).unwrap_or(false)
 }
 
 /// The list with `uuid` appended, or `None` when it is already present.

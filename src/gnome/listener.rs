@@ -5,6 +5,12 @@
 //! with a unicast `TakeCapture(serial)` call so it never rides the bus as a
 //! broadcast any process could observe. Runs blocking on the listener thread.
 
+use std::future::poll_fn;
+use std::pin::Pin;
+
+use futures_core::Stream;
+use zbus::{Connection, Proxy, block_on};
+
 use crate::CaptureHandler;
 use crate::capture::{
     Foreground, build_event, html_is_meaningfully_rich, png_dimensions, should_skip,
@@ -44,9 +50,14 @@ pub(crate) fn start_listener(
         }
     }
 
-    if let Err(e) = run(&config, &handler, &status) {
-        report_failed(&status, format!("GNOME Wayland D-Bus listener failed: {e}"));
-    }
+    let ended = match run(&config, &handler, &status) {
+        Ok(()) => "the session bus closed the connection".to_string(),
+        Err(e) => e.to_string(),
+    };
+    report_failed(
+        &status,
+        format!("GNOME Wayland D-Bus listener failed: {ended}"),
+    );
 }
 
 fn run(
@@ -54,13 +65,16 @@ fn run(
     handler: &CaptureHandler,
     status: &crate::StatusHandler,
 ) -> zbus::Result<()> {
-    let connection = zbus::blocking::Connection::session()?;
-    let proxy = zbus::blocking::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE)?;
+    // One block_on per call rather than one around the loop: the handler has to
+    // run outside of it. A handler that uses zbus itself would otherwise nest
+    // its own block_on in ours, where zbus panics.
+    let connection = block_on(Connection::session())?;
+    let proxy = block_on(Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE))?;
 
     // Probe whether the extension is actually loaded; a fresh install (or an
     // upgrade) only takes effect at the next login.
     let embedded = installer::embedded_version();
-    match proxy.call::<_, _, u32>("GetVersion", &()).map(u64::from) {
+    match block_on(proxy.call::<_, _, u32>("GetVersion", &())).map(u64::from) {
         Ok(loaded) if loaded < embedded => {
             eprintln!(
                 "[copycopy] the GNOME Shell extension was updated (v{loaded} is loaded, \
@@ -80,15 +94,15 @@ fn run(
         }
     }
 
-    let signals = proxy.receive_signal("CaptureReady")?;
-    for message in signals {
+    let mut signals = block_on(proxy.receive_signal("CaptureReady"))?;
+    while let Some(message) = block_on(poll_fn(|cx| Pin::new(&mut signals).poll_next(cx))) {
         let serial: u32 = match message.body().deserialize() {
             Ok(s) => s,
             Err(_) => continue,
         };
         // Before the capture is taken: the extension forgets it then.
-        let window_rect = window_rect(proxy.call("GetWindowRect", &serial));
-        let reply: TakeCaptureReply = match proxy.call("TakeCapture", &serial) {
+        let window_rect = window_rect(block_on(proxy.call("GetWindowRect", &serial)));
+        let reply: TakeCaptureReply = match block_on(proxy.call("TakeCapture", &serial)) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("[copycopy] TakeCapture({serial}) failed: {e}");
