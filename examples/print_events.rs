@@ -25,8 +25,8 @@ fn main() {
             Captured::Empty => "empty".to_string(),
         };
         println!(
-            "[{}] {} / {} :: {}",
-            event.timestamp_ms, event.app_name, event.window_title, summary
+            "[{}] {} / {} {:?} :: {}",
+            event.timestamp_ms, event.app_name, event.window_title, event.window_rect, summary
         );
     })
     .expect("failed to start capture");

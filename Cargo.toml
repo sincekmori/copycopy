@@ -2,7 +2,7 @@
 name = "copycopy"
 version = "0.4.5"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Global double-copy trigger (press Ctrl/Cmd+C twice): capture clipboard content + foreground app info and hand it to your code."
 license = "MIT OR Apache-2.0"
 readme = "README.md"
@@ -29,7 +29,7 @@ targets = [
 ]
 
 [dev-dependencies]
-# TriggerStatus serialization-shape tests (the host IPC contract).
+# Serialization-shape tests (the host IPC contract).
 serde_json = "1"
 
 [dependencies]
@@ -45,9 +45,11 @@ clipboard-rs = "0.3.4"
 rdev = "0.5.3"
 
 # Linux GNOME Wayland: talk to our embedded GNOME Shell extension over the
-# session bus (see src/gnome/). Blocking API only; runs on the listener thread.
+# session bus (see src/gnome/). Driven with `zbus::block_on` on the listener
+# thread; futures-core, which zbus builds on, names the trait of its streams.
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6.6", default-features = false, features = ["default-rt", "proxy"] }
+futures-core = { version = "0.3", default-features = false }
 
 # macOS: install our own ListenOnly CGEventTap on the main run loop, via the
 # objc2 framework crates. Main-thread hops use dispatch2; see src/capture.rs.

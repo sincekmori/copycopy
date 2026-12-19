@@ -24,7 +24,7 @@ use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat};
 
 use crate::CaptureHandler;
 use crate::config::Config;
-use crate::event::{CaptureEvent, Captured, RichFormat};
+use crate::event::{CaptureEvent, Captured, RichFormat, WindowRect};
 use crate::gate::CaptureGate;
 
 /// Foreground application context captured alongside the clipboard. Defaults to
@@ -36,6 +36,7 @@ pub(crate) struct Foreground {
     pub(crate) exec_name: String,
     pub(crate) exec_path: String,
     pub(crate) window_title: String,
+    pub(crate) window_rect: Option<WindowRect>,
     pub(crate) process_id: u32,
     pub(crate) url: Option<String>,
 }
@@ -45,11 +46,13 @@ impl Foreground {
     /// can be had.
     fn of(info: x_win::WindowInfo) -> Self {
         let url = browser_url(&info);
+        let at = info.position;
         Self {
             app_name: info.info.name,
             exec_name: info.info.exec_name,
             exec_path: info.info.path,
             window_title: info.title,
+            window_rect: WindowRect::from_bounds(at.x, at.y, at.width, at.height),
             process_id: info.info.process_id,
             url,
         }
@@ -264,10 +267,7 @@ static CONTEXT: Mutex<Option<ClipboardContext>> = Mutex::new(None);
 /// Priority: files > text, when text is what was copied (see
 /// [`text_outranks_image`]) > image > rich text > plain text.
 fn read_clipboard(max_files: usize) -> Read {
-    if clipboard_is_bare() {
-        return Read::Partial(Captured::Empty);
-    }
-    if clipboard_held_elsewhere() {
+    if clipboard_is_bare() || clipboard_held_elsewhere() {
         return Read::Partial(Captured::Empty);
     }
     // A read that panicked with the lock held is no reason to refuse every
@@ -668,12 +668,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn hex(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    char::from(b).to_digit(16).map(|digit| digit as u8)
 }
 
 pub(crate) fn build_event(fg: Foreground, content: Captured) -> CaptureEvent {
@@ -683,6 +678,7 @@ pub(crate) fn build_event(fg: Foreground, content: Captured) -> CaptureEvent {
         exec_name: fg.exec_name,
         exec_path: fg.exec_path,
         window_title: fg.window_title,
+        window_rect: fg.window_rect,
         url: fg.url,
         process_id: fg.process_id,
         content,
@@ -1115,6 +1111,18 @@ mod tests {
         let mut reads = vec![Read::Secret, Read::Partial(text("part"))];
         let got = read_whole(|| reads.pop().expect("a third read"), patient, step);
         assert!(got.is_none());
+    }
+
+    #[test]
+    fn the_event_carries_the_windows_bounds() {
+        let fg = Foreground::of(x_win::WindowInfo {
+            position: x_win::WindowPosition::new(-1440, 25, 800, 600, false),
+            ..x_win::empty_entity()
+        });
+        assert_eq!(
+            build_event(fg, Captured::Empty).window_rect,
+            WindowRect::from_bounds(-1440, 25, 800, 600)
+        );
     }
 
     #[test]

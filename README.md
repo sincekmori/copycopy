@@ -9,7 +9,7 @@ A small cross-platform (Windows + macOS + Linux GNOME Wayland) Rust library that
 
 Hold the platform modifier and press `C` **twice quickly**: a double Ctrl+C on Windows/Linux, a double Cmd+C on macOS.
 A normal single copy is never consumed.
-On each trigger your handler receives a `CaptureEvent` — the clipboard content plus the foreground app (name, window title, browser URL, PID) — on a worker thread.
+On each trigger your handler receives a `CaptureEvent` — the clipboard content plus the foreground app (name, window title and position, browser URL, PID) — on a worker thread.
 
 This crate is the **foundation** you build on.
 It deliberately does not decide what happens next; you plug in the processing.
@@ -36,7 +36,7 @@ The hard parts are the same for every such app, and they are fully encapsulated 
 
 ```toml
 [dependencies]
-copycopy = "0.4"
+copycopy = "0.5"
 ```
 
 ```rust,no_run
@@ -68,10 +68,13 @@ pub struct CaptureEvent {
     pub exec_name: String,
     pub exec_path: String,
     pub window_title: String,
+    pub window_rect: Option<WindowRect>,
     pub url: Option<String>,   // chromium browsers only; None on Linux
     pub process_id: u32,
     pub content: Captured,
 }
+
+pub struct WindowRect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
 
 pub enum Captured {
     Text { text: String },
@@ -97,6 +100,21 @@ A spreadsheet's cells are the usual case: Excel empties the clipboard at the sec
 A copy that its source marked as a secret is never delivered — the handler is not called.
 Password managers flag what they copy: `org.nspasteboard.ConcealedType` on macOS, `ExcludeClipboardContentFromMonitorProcessing` (and `CanIncludeInClipboardHistory` / `CanUploadToCloudClipboard` set to 0) on Windows, `x-kde-passwordManagerHint` on Linux.
 For an app that does not flag its copies, use `denylist_exec_substrings` (see [Configuration](#configuration)).
+
+### Where the window was
+
+`window_rect` is the frame of the foreground window at the trigger, in the coordinates the OS lays its monitors out in, with `y` growing downwards.
+The monitor the window was on is therefore the one whose rectangle contains the center of the frame.
+
+| Platform | Origin: top-left corner of | Unit |
+|----------|----------------------------|------|
+| macOS | the main display | points |
+| Windows | the primary monitor | physical pixels if the process is per-monitor DPI aware, else scaled by Windows |
+| Linux — X11 | the root window | pixels |
+| Linux — GNOME on Wayland | the whole monitor layout | logical pixels, or physical ones where Mutter's layout mode is `physical` |
+
+`window_rect` is `None` when there was no window or its bounds could not be read.
+The documentation of `WindowRect` adds which API gives the monitors in these coordinates, and what each platform counts as the frame.
 
 ## Where the processing goes
 
@@ -134,6 +152,8 @@ let _capture = start_with_status(
         TriggerStatus::GnomeExtensionAwaitingLogin => { /* show "log out and back in once" */ }
         // Non-GNOME Wayland: no capture path exists.
         TriggerStatus::UnsupportedSession => { /* show "this desktop is not supported" */ }
+        // Not working, for the reason the message gives.
+        TriggerStatus::Failed { message } => { /* show the message */ }
         _ => {}
     },
 )
@@ -202,13 +222,14 @@ Instead, the crate embeds a small GNOME Shell extension and installs it automati
 How it works:
 
 - The extension runs inside the compositor (the same vantage point clipboard managers like GPaste use). It watches clipboard **owner changes**, so the trigger is **two explicit copies within 400 ms** — which is exactly what Ctrl+C+C produces. A single copy never fires anything.
-- After the second copy it waits for the clipboard to settle, reads the content by the same rules as the other platforms (which representation was copied, and nothing its source marked as a secret), attaches the focused window's app name / `wm_class` / title / PID, and notifies the host app.
+- After the second copy it waits for the clipboard to settle, reads the content by the same rules as the other platforms (which representation was copied, and nothing its source marked as a secret), attaches the focused window's app name / `wm_class` / title / position / PID, and notifies the host app.
 - **Privacy**: clipboard contents are never broadcast on the D-Bus session bus. The extension only broadcasts a serial number; the content itself is fetched with a unicast method call, is handed out once, and expires after a few seconds.
 
 Things to know:
 
-- **First run requires one logout/login.** GNOME Shell only loads newly installed extensions at login (Wayland has no shell restart). The listener prints a clear message on stderr when the extension is installed but not yet loaded, and reports it as `TriggerStatus::GnomeExtensionAwaitingLogin` via `start_with_status` (see [Trigger status](#trigger-status)) so a GUI host can tell the user. Subsequent runs need nothing.
-- **Supported GNOME versions: 45–50 declared, verified on GNOME 46.** GNOME's `shell-version` metadata has no range syntax — each major must be listed explicitly, or the extension is disabled at login on that version. GNOME releases a new major every March and September; each release gets the new major appended and a patch release of this crate, and the auto-installer upgrades existing installs by version comparison, so staying current only takes a `cargo update`. (GNOME 44 and older are out: they use a different, pre-ESM extension entry point.)
+- **First run requires one logout/login.** GNOME Shell only loads newly installed extensions at login (Wayland has no shell restart). The listener prints a clear message on stderr when the extension is installed but not yet loaded, and reports it as `TriggerStatus::GnomeExtensionAwaitingLogin` via `start_with_status` (see [Trigger status](#trigger-status)) so a GUI host can tell the user. Subsequent runs need nothing. When another login would not help — the extension does not support the GNOME version, it failed, or extensions are switched off — the report is `TriggerStatus::Failed` with the reason instead.
+- **An updated extension takes over at the next login, too.** Until then the older version keeps capturing, reported as `TriggerStatus::GnomeExtensionOutdated`, and `window_rect` is `None` if that version is older than 5.
+- **Supported GNOME versions: 45–51 declared, verified on GNOME 46 (a desktop session), 50 and 51 (a headless shell).** GNOME's `shell-version` metadata has no range syntax — each major must be listed explicitly, or the extension is disabled at login on that version. GNOME releases a new major every March and September; each release gets the new major appended and a patch release of this crate, and the auto-installer upgrades existing installs by version comparison, so staying current only takes a `cargo update`. (GNOME 44 and older are out: they use a different, pre-ESM extension entry point.)
 - **Screenshots don't trigger.** GNOME's PrtSc writes the clipboard once, and one clipboard write is a single copy by definition. The macOS-style "screenshot, then Ctrl+C+C to grab it" flow is out of scope on this backend — copy an image from an app (two Ctrl+C presses) instead.
 - `CaptureEvent.exec_path` is empty and `url` is `None` on this backend; `exec_name` carries the window's `wm_class`.
 - **A double-copy made while your handler is still running waits its turn** instead of being dropped as on the other platforms, because the handler is called on the listener's thread here. It is lost if it has waited more than five seconds, which is how long the extension keeps a capture.

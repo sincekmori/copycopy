@@ -7,10 +7,13 @@
 //! log out and back in once (Wayland has no shell restart). The listener
 //! detects that case and prints a clear message.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use zbus::{Connection, OwnedVariant, Proxy, block_on};
 
 /// UUID of the embedded extension (its install directory name).
 pub(crate) const EXTENSION_UUID: &str = "copycopy@sincekmori.github.io";
@@ -175,20 +178,34 @@ fn enable_extension() -> Result<(), String> {
 /// failure — no session bus, no shell on it, extension not scanned yet — and
 /// sends the caller down the gsettings path.
 fn enable_via_shell() -> bool {
-    let Ok(connection) = zbus::blocking::Connection::session() else {
-        return false;
-    };
-    let Ok(proxy) = zbus::blocking::Proxy::new(
-        &connection,
+    async fn enable() -> zbus::Result<bool> {
+        let connection = Connection::session().await?;
+        let shell = shell_extensions(&connection).await?;
+        shell.call("EnableExtension", &(EXTENSION_UUID,)).await
+    }
+    block_on(enable()).unwrap_or(false)
+}
+
+/// The running shell's own interface to its extensions.
+async fn shell_extensions(connection: &Connection) -> zbus::Result<Proxy<'static>> {
+    Proxy::new(
+        connection,
+        "org.gnome.Shell",
+        "/org/gnome/Shell",
         "org.gnome.Shell.Extensions",
-        "/org/gnome/Shell/Extensions",
-        "org.gnome.Shell.Extensions",
-    ) else {
-        return false;
-    };
-    proxy
-        .call::<_, _, bool>("EnableExtension", &(EXTENSION_UUID,))
-        .unwrap_or(false)
+    )
+    .await
+}
+
+/// What the running shell says about the extension: its metadata and its
+/// state. Empty for an extension that was not there when the shell started.
+pub(crate) fn extension_info(
+    connection: &Connection,
+) -> zbus::Result<HashMap<String, OwnedVariant>> {
+    block_on(async {
+        let shell = shell_extensions(connection).await?;
+        shell.call("GetExtensionInfo", &(EXTENSION_UUID,)).await
+    })
 }
 
 /// The list with `uuid` appended, or `None` when it is already present.
@@ -431,6 +448,22 @@ mod tests {
         assert_eq!(metadata_version(r#"{"version" : 12 }"#), Some(12));
         assert_eq!(metadata_version(r#"{"shell-version": ["45"]}"#), None);
         assert_eq!(metadata_version("not json"), None);
+    }
+
+    // Released hosts call whichever extension is the newest one installed, and
+    // fail every capture when this reply is not what they were built for.
+    #[test]
+    fn take_capture_keeps_the_reply_released_hosts_expect() {
+        let (_, method) = EXTENSION_JS
+            .split_once(r#"<method name="TakeCapture">"#)
+            .unwrap();
+        let (method, _) = method.split_once("</method>").unwrap();
+        let reply: String = method
+            .lines()
+            .filter(|line| line.contains(r#"direction="out""#))
+            .filter_map(|line| line.split('"').nth(1))
+            .collect();
+        assert_eq!(reply, "ssayssssu");
     }
 
     #[test]
