@@ -19,11 +19,16 @@
 // version. On each new GNOME release: append the major to `shell-version`,
 // bump `version`, and cut a patch release of the crate — the installer
 // overwrites older installed copies by version comparison, so consumers only
-// need the crate update. Declared 45-50 (45+ share this ESM entry point and
+// need the crate update. Declared 45-51 (45+ share this ESM entry point and
 // every API used here: Meta.Selection owner-changed, St.Clipboard
 // get_mimetypes/get_content, global.display.focus_window,
-// Gio.DBusExportedObject); verified on a real GNOME 46 (Ubuntu 24.04)
-// session.
+// Meta.Window.get_frame_rect, Gio.DBusExportedObject); verified on a real
+// GNOME 46 (Ubuntu 24.04) session, and in a headless shell on 50 and 51.
+//
+// Every application built on copycopy shares the one installed extension, and
+// the newest copy wins: hosts built with an older crate talk to it too. So a
+// method keeps its signature for good, and what is new gets a method of its
+// own.
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -139,6 +144,13 @@ const IFACE_XML = `
       <arg type="s" direction="out" name="wm_class"/>
       <arg type="s" direction="out" name="title"/>
       <arg type="u" direction="out" name="pid"/>
+    </method>
+    <method name="GetWindowRect">
+      <arg type="u" direction="in" name="serial"/>
+      <arg type="i" direction="out" name="x"/>
+      <arg type="i" direction="out" name="y"/>
+      <arg type="i" direction="out" name="width"/>
+      <arg type="i" direction="out" name="height"/>
     </method>
     <method name="GetVersion">
       <arg type="u" direction="out" name="version"/>
@@ -258,8 +270,11 @@ export default class CopycopyExtension extends Extension {
             return;
         }
         this._captureArmed = false;
+        // Kept for this capture: the reads take their time, and the next
+        // double copy may come before they end.
+        const fg = this._fg;
         this._unlessConcealed(mimes, () =>
-            this._readByPriority(mimes, payload => this._publish(payload)));
+            this._readByPriority(mimes, payload => this._publish(payload, fg)));
     }
 
     // A copy its source marked as a secret is never published — the mirror
@@ -373,24 +388,26 @@ export default class CopycopyExtension extends Extension {
     _snapshotForeground() {
         const win = global.display.focus_window;
         if (!win)
-            return {appName: '', wmClass: '', title: '', pid: 0};
+            return null;
         const app = Shell.WindowTracker.get_default().get_window_app(win);
+        const {x, y, width, height} = win.get_frame_rect();
         return {
             appName: app?.get_name() ?? '',
             wmClass: win.get_wm_class() ?? '',
             title: win.get_title() ?? '',
             pid: Math.max(win.get_pid() ?? 0, 0),
+            rect: [x, y, width, height],
         };
     }
 
-    _publish(payload) {
+    _publish(payload, fg) {
         this._serial = ((this._serial + 1) >>> 0) || 1;
         const serial = this._serial;
         const timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, TAKE_TTL_MS, () => {
             this._pending.delete(serial);
             return GLib.SOURCE_REMOVE;
         });
-        this._pending.set(serial, {payload, fg: this._fg, timeoutId});
+        this._pending.set(serial, {payload, fg, timeoutId});
         this._dbus.emit_signal('CaptureReady', new GLib.Variant('(u)', [serial]));
     }
 
@@ -407,6 +424,13 @@ export default class CopycopyExtension extends Extension {
             payload.kind, payload.mime, payload.data, payload.plain,
             fg?.appName ?? '', fg?.wmClass ?? '', fg?.title ?? '', fg?.pid ?? 0,
         ];
+    }
+
+    // The frame, at the trigger, of the window a pending capture came from. To
+    // be asked for before TakeCapture, which ends the capture. All zeros when
+    // there was no window or there is no such capture.
+    GetWindowRect(serial) {
+        return this._pending.get(serial)?.fg?.rect ?? [0, 0, 0, 0];
     }
 
     GetVersion() {

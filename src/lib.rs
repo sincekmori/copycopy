@@ -15,7 +15,7 @@ mod listener_macos;
 use std::sync::Arc;
 
 pub use config::Config;
-pub use event::{CaptureEvent, Captured, RichFormat};
+pub use event::{CaptureEvent, Captured, RichFormat, WindowRect};
 
 /// Handler invoked once per trigger, on a worker thread (off the main thread,
 /// including on macOS), so it may perform slow work.
@@ -57,7 +57,8 @@ pub enum TriggerStatus {
     GnomeExtensionAwaitingLogin,
     /// Linux, GNOME Wayland: an older extension version is loaded and the
     /// trigger **is** active; the updated version takes over at the next
-    /// login.
+    /// login. Until then captures lack what it added (see
+    /// [`CaptureEvent::window_rect`]).
     GnomeExtensionOutdated {
         /// The version currently loaded by GNOME Shell.
         loaded: u64,

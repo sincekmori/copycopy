@@ -433,6 +433,22 @@ mod tests {
         assert_eq!(metadata_version("not json"), None);
     }
 
+    // Released hosts call whichever extension is the newest one installed, and
+    // fail every capture when this reply is not what they were built for.
+    #[test]
+    fn take_capture_keeps_the_reply_released_hosts_expect() {
+        let (_, method) = EXTENSION_JS
+            .split_once(r#"<method name="TakeCapture">"#)
+            .unwrap();
+        let (method, _) = method.split_once("</method>").unwrap();
+        let reply: String = method
+            .lines()
+            .filter(|line| line.contains(r#"direction="out""#))
+            .filter_map(|line| line.split('"').nth(1))
+            .collect();
+        assert_eq!(reply, "ssayssssu");
+    }
+
     #[test]
     fn embedded_metadata_has_a_version() {
         assert!(embedded_version() >= 1);

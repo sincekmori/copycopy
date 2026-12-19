@@ -10,7 +10,7 @@ use crate::capture::{
     Foreground, build_event, html_is_meaningfully_rich, png_dimensions, should_skip,
 };
 use crate::config::Config;
-use crate::event::{Captured, RichFormat};
+use crate::event::{Captured, RichFormat, WindowRect};
 use crate::gnome::installer::{self, InstallState};
 use crate::listener::report_failed;
 
@@ -59,18 +59,15 @@ fn run(
 
     // Probe whether the extension is actually loaded; a fresh install (or an
     // upgrade) only takes effect at the next login.
-    match proxy.call::<_, _, u32>("GetVersion", &()) {
-        Ok(loaded) if u64::from(loaded) < installer::embedded_version() => {
+    let embedded = installer::embedded_version();
+    match proxy.call::<_, _, u32>("GetVersion", &()).map(u64::from) {
+        Ok(loaded) if loaded < embedded => {
             eprintln!(
                 "[copycopy] the GNOME Shell extension was updated (v{loaded} is loaded, \
-                 v{} is installed); log out and back in to activate the new version.",
-                installer::embedded_version()
+                 v{embedded} is installed); log out and back in to activate the new version."
             );
             // The old version keeps capturing, so this is "listening, but".
-            status(crate::TriggerStatus::GnomeExtensionOutdated {
-                loaded: u64::from(loaded),
-                embedded: installer::embedded_version(),
-            });
+            status(crate::TriggerStatus::GnomeExtensionOutdated { loaded, embedded });
         }
         Ok(_) => status(crate::TriggerStatus::Listening),
         Err(_) => {
@@ -89,6 +86,8 @@ fn run(
             Ok(s) => s,
             Err(_) => continue,
         };
+        // Before the capture is taken: the extension forgets it then.
+        let window_rect = window_rect(proxy.call("GetWindowRect", &serial));
         let reply: TakeCaptureReply = match proxy.call("TakeCapture", &serial) {
             Ok(r) => r,
             Err(e) => {
@@ -96,14 +95,26 @@ fn run(
                 continue;
             }
         };
-        deliver(reply, config, handler);
+        deliver(reply, window_rect, config, handler);
     }
     Ok(())
 }
 
+/// The rect in a `GetWindowRect` reply. An extension before version 5, loaded
+/// until the next login, does not have the method: its captures have no rect.
+fn window_rect(reply: zbus::Result<(i32, i32, i32, i32)>) -> Option<WindowRect> {
+    let (x, y, width, height) = reply.ok()?;
+    WindowRect::from_bounds(x, y, width, height)
+}
+
 /// Hands one `TakeCapture` reply to the handler, unless it has expired or its
 /// app is denylisted.
-fn deliver(reply: TakeCaptureReply, config: &Config, handler: &CaptureHandler) {
+fn deliver(
+    reply: TakeCaptureReply,
+    window_rect: Option<WindowRect>,
+    config: &Config,
+    handler: &CaptureHandler,
+) {
     let (kind, mime, data, plain, app_name, wm_class, title, pid) = reply;
     if kind == "expired" {
         return; // someone raced us to it, or we were too slow
@@ -114,6 +125,7 @@ fn deliver(reply: TakeCaptureReply, config: &Config, handler: &CaptureHandler) {
         exec_name: wm_class,
         exec_path: String::new(),
         window_title: title,
+        window_rect,
         process_id: pid,
         url: None,
     };
@@ -216,21 +228,46 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_reply_reaches_the_handler_unless_it_expired() {
+    /// A handler, and the captures it has been given.
+    fn recording() -> (CaptureHandler, Arc<Mutex<Vec<CaptureEvent>>>) {
         let seen: Arc<Mutex<Vec<CaptureEvent>>> = Arc::default();
         let sink = Arc::clone(&seen);
         let handler: CaptureHandler = Arc::new(move |event: CaptureEvent| {
             sink.lock().unwrap().push(event);
         });
+        (handler, seen)
+    }
 
-        deliver(reply("expired", b""), &Config::default(), &handler);
-        deliver(reply("text", b"hi"), &Config::default(), &handler);
+    #[test]
+    fn a_reply_reaches_the_handler_unless_it_expired() {
+        let (handler, seen) = recording();
+
+        deliver(reply("expired", b""), None, &Config::default(), &handler);
+        deliver(reply("text", b"hi"), None, &Config::default(), &handler);
 
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].app_name, "App");
         assert!(matches!(&seen[0].content, Captured::Text { text } if text.as_str() == "hi"));
+    }
+
+    #[test]
+    fn the_window_rect_reaches_the_handler() {
+        let (handler, seen) = recording();
+        let rect = window_rect(Ok((1920, 32, 800, 600)));
+
+        deliver(reply("text", b"hi"), rect, &Config::default(), &handler);
+
+        assert_eq!(
+            seen.lock().unwrap()[0].window_rect,
+            WindowRect::from_bounds(1920, 32, 800, 600)
+        );
+    }
+
+    #[test]
+    fn an_extension_without_the_method_gives_no_rect() {
+        // Which error it is does not matter.
+        assert_eq!(window_rect(Err(zbus::Error::Unsupported)), None);
     }
 
     #[test]
@@ -242,7 +279,7 @@ mod tests {
         }
         let handler: CaptureHandler = Arc::new(panics);
 
-        deliver(reply("text", b"hi"), &Config::default(), &handler);
+        deliver(reply("text", b"hi"), None, &Config::default(), &handler);
         // Getting here is the assertion: the unwind stopped in `deliver`.
     }
 
