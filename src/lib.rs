@@ -34,9 +34,9 @@ pub type StatusHandler = Arc<dyn Fn(TriggerStatus) + Send + Sync>;
 /// Treat the **latest** report as current. On most platforms exactly one
 /// status arrives shortly after [`start_with_status`] returns; a [`Failed`]
 /// report can follow later if the listener dies. GUI hosts should surface
-/// [`GnomeExtensionAwaitingLogin`] and [`UnsupportedSession`] to the user —
-/// in both states the trigger is silently inactive, and stderr (where the
-/// accompanying diagnostics go) is invisible in a bundled app.
+/// [`GnomeExtensionAwaitingLogin`], [`UnsupportedSession`] and [`Failed`] to
+/// the user — in all three the trigger is silently inactive, and stderr (where
+/// the accompanying diagnostics go) is invisible in a bundled app.
 ///
 /// Serialized with a `"kind"` tag (`snake_case`), like [`Captured`], so a
 /// report can be forwarded to a webview or over IPC in one line.
@@ -68,7 +68,10 @@ pub enum TriggerStatus {
     /// Linux: this session offers no unprivileged capture path (a non-GNOME
     /// Wayland compositor). The trigger is inactive.
     UnsupportedSession,
-    /// The listener could not start or died; the trigger is inactive.
+    /// The listener could not start or died; the trigger is inactive. On GNOME
+    /// Wayland this is also what GNOME Shell not running the extension comes
+    /// to when a login would not change it: the extension failed, does not
+    /// support the GNOME version, or extensions are switched off.
     Failed {
         /// Human-readable diagnostic (also printed to stderr).
         message: String,

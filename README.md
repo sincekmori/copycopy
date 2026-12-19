@@ -152,6 +152,8 @@ let _capture = start_with_status(
         TriggerStatus::GnomeExtensionAwaitingLogin => { /* show "log out and back in once" */ }
         // Non-GNOME Wayland: no capture path exists.
         TriggerStatus::UnsupportedSession => { /* show "this desktop is not supported" */ }
+        // Not working, for the reason the message gives.
+        TriggerStatus::Failed { message } => { /* show the message */ }
         _ => {}
     },
 )
@@ -225,7 +227,7 @@ How it works:
 
 Things to know:
 
-- **First run requires one logout/login.** GNOME Shell only loads newly installed extensions at login (Wayland has no shell restart). The listener prints a clear message on stderr when the extension is installed but not yet loaded, and reports it as `TriggerStatus::GnomeExtensionAwaitingLogin` via `start_with_status` (see [Trigger status](#trigger-status)) so a GUI host can tell the user. Subsequent runs need nothing.
+- **First run requires one logout/login.** GNOME Shell only loads newly installed extensions at login (Wayland has no shell restart). The listener prints a clear message on stderr when the extension is installed but not yet loaded, and reports it as `TriggerStatus::GnomeExtensionAwaitingLogin` via `start_with_status` (see [Trigger status](#trigger-status)) so a GUI host can tell the user. Subsequent runs need nothing. When another login would not help — the extension does not support the GNOME version, it failed, or extensions are switched off — the report is `TriggerStatus::Failed` with the reason instead.
 - **An updated extension takes over at the next login, too.** Until then the older version keeps capturing, reported as `TriggerStatus::GnomeExtensionOutdated`, and `window_rect` is `None` if that version is older than 5.
 - **Supported GNOME versions: 45–51 declared, verified on GNOME 46 (a desktop session), 50 and 51 (a headless shell).** GNOME's `shell-version` metadata has no range syntax — each major must be listed explicitly, or the extension is disabled at login on that version. GNOME releases a new major every March and September; each release gets the new major appended and a patch release of this crate, and the auto-installer upgrades existing installs by version comparison, so staying current only takes a `cargo update`. (GNOME 44 and older are out: they use a different, pre-ESM extension entry point.)
 - **Screenshots don't trigger.** GNOME's PrtSc writes the clipboard once, and one clipboard write is a single copy by definition. The macOS-style "screenshot, then Ctrl+C+C to grab it" flow is out of scope on this backend — copy an image from an app (two Ctrl+C presses) instead.

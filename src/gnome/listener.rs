@@ -5,11 +5,14 @@
 //! with a unicast `TakeCapture(serial)` call so it never rides the bus as a
 //! broadcast any process could observe. Runs blocking on the listener thread.
 
+use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::Pin;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use futures_core::Stream;
-use zbus::{Connection, Proxy, block_on};
+use zbus::{Connection, OwnedVariant, Proxy, block_on};
 
 use crate::CaptureHandler;
 use crate::capture::{
@@ -71,10 +74,10 @@ fn run(
     let connection = block_on(Connection::session())?;
     let proxy = block_on(Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE))?;
 
-    // Probe whether the extension is actually loaded; a fresh install (or an
+    // Probe whether the extension is actually running; a fresh install (or an
     // upgrade) only takes effect at the next login.
     let embedded = installer::embedded_version();
-    match block_on(proxy.call::<_, _, u32>("GetVersion", &())).map(u64::from) {
+    match running_version(&connection, &proxy, embedded) {
         Ok(loaded) if loaded < embedded => {
             eprintln!(
                 "[copycopy] the GNOME Shell extension was updated (v{loaded} is loaded, \
@@ -84,7 +87,7 @@ fn run(
             status(crate::TriggerStatus::GnomeExtensionOutdated { loaded, embedded });
         }
         Ok(_) => status(crate::TriggerStatus::Listening),
-        Err(_) => {
+        Err(NotRunning::AwaitingLogin) => {
             eprintln!(
                 "[copycopy] the GNOME Shell extension is installed and enabled but not \
                  loaded yet — GNOME Shell only loads new extensions at login. \
@@ -92,6 +95,10 @@ fn run(
             );
             status(crate::TriggerStatus::GnomeExtensionAwaitingLogin);
         }
+        Err(NotRunning::Refused(reason)) => report_failed(
+            status,
+            format!("GNOME Shell does not run the copycopy extension: {reason}"),
+        ),
     }
 
     let mut signals = block_on(proxy.receive_signal("CaptureReady"))?;
@@ -112,6 +119,84 @@ fn run(
         deliver(reply, window_rect, config, handler);
     }
     Ok(())
+}
+
+/// Why GNOME Shell is not running the extension.
+#[derive(Debug, PartialEq)]
+enum NotRunning {
+    /// What is installed now was not there when the shell started.
+    AwaitingLogin,
+    /// The shell will not run it, and another login changes nothing about that.
+    Refused(String),
+}
+
+/// How long the shell is given to get the extension running. It does that in
+/// the background: some milliseconds after the extension was enabled, and for
+/// an application started at login not before it has started up itself.
+const ACTIVATION_PATIENCE: Duration = Duration::from_secs(5);
+
+/// The version of the extension the shell is running, or why it runs none.
+fn running_version(
+    connection: &Connection,
+    proxy: &Proxy<'_>,
+    embedded: u64,
+) -> Result<u64, NotRunning> {
+    let started = Instant::now();
+    loop {
+        if let Ok(version) = block_on(proxy.call::<_, _, u32>("GetVersion", &())) {
+            return Ok(version.into());
+        }
+        let given_time = started.elapsed() > ACTIVATION_PATIENCE;
+        let verdict = match installer::extension_info(connection) {
+            Err(_) if !given_time => None, // the shell itself is not up yet
+            info => verdict(&info.unwrap_or_default(), embedded, given_time),
+        };
+        if let Some(verdict) = verdict {
+            return verdict;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// What to make of an extension that does not answer, going by what the shell
+/// says about it. `None` while the shell may still be about to run it, which
+/// is no longer assumed once it has been `given_time`.
+fn verdict(
+    info: &HashMap<String, OwnedVariant>,
+    embedded: u64,
+    given_time: bool,
+) -> Option<Result<u64, NotRunning>> {
+    // One of the shell's `ExtensionState`s. It sends every number as a double.
+    const OUT_OF_DATE: f64 = 4.0;
+
+    let number = |key| info.get(key)?.downcast_ref::<f64>().ok();
+    let text = |key| info.get(key)?.downcast_ref::<String>().ok();
+    let is_set = |key| info.get(key)?.downcast_ref::<bool>().ok();
+
+    let Some(version) = number("version").map(|version| version as u64) else {
+        return Some(Err(NotRunning::AwaitingLogin));
+    };
+    // The text, not the state: the shell has an extension it is still loading
+    // in the state of one that failed, only without an error.
+    let failure = text("error").filter(|error| !error.is_empty());
+    let unsupported = (number("state") == Some(OUT_OF_DATE)).then(|| {
+        "it does not support this version of GNOME. A newer version of this application may."
+            .to_string()
+    });
+    match failure.or(unsupported) {
+        // Said of the version before the one that is installed by now.
+        Some(_) if version < embedded => Some(Err(NotRunning::AwaitingLogin)),
+        Some(reason) => Some(Err(NotRunning::Refused(reason))),
+        None if !given_time => None,
+        // It runs as soon as the shell lets it: extensions rest while the
+        // screen is locked.
+        None if is_set("enabled") == Some(true) => Some(Ok(version)),
+        None => Some(Err(NotRunning::Refused(
+            "extensions are switched off. Turn them on in the Extensions app, then restart \
+             this application."
+                .to_string(),
+        ))),
+    }
 }
 
 /// The rect in a `GetWindowRect` reply. An extension before version 5, loaded
@@ -275,6 +360,62 @@ mod tests {
         assert_eq!(
             seen.lock().unwrap()[0].window_rect,
             WindowRect::from_bounds(1920, 32, 800, 600)
+        );
+    }
+
+    /// What the shell says about an extension of version 5.
+    fn info(state: f64, enabled: bool, error: &str) -> HashMap<String, OwnedVariant> {
+        HashMap::from([
+            ("version".to_string(), 5.0.into()),
+            ("state".to_string(), state.into()),
+            ("enabled".to_string(), enabled.into()),
+            ("error".to_string(), zbus::Str::from(error).into()),
+        ])
+    }
+
+    #[test]
+    fn an_extension_the_shell_has_not_read_awaits_a_login() {
+        let verdict = verdict(&HashMap::new(), 5, false);
+        assert_eq!(verdict, Some(Err(NotRunning::AwaitingLogin)));
+    }
+
+    #[test]
+    fn an_update_awaits_a_login_when_the_version_before_it_does_not_run() {
+        let verdict = verdict(&info(4.0, true, ""), 6, false);
+        assert_eq!(verdict, Some(Err(NotRunning::AwaitingLogin)));
+    }
+
+    #[test]
+    fn an_extension_that_failed_is_refused_with_its_error() {
+        let verdict = verdict(&info(3.0, true, "boom"), 5, false);
+        assert_eq!(verdict, Some(Err(NotRunning::Refused("boom".to_string()))));
+    }
+
+    #[test]
+    fn an_unsupported_gnome_is_refused() {
+        let verdict = verdict(&info(4.0, true, ""), 5, false);
+        assert!(
+            matches!(verdict, Some(Err(NotRunning::Refused(reason))) if reason.contains("GNOME"))
+        );
+    }
+
+    #[test]
+    fn an_extension_that_may_be_about_to_run_is_waited_for() {
+        // Known and not enabled yet, then being loaded.
+        assert_eq!(verdict(&info(6.0, false, ""), 5, false), None);
+        assert_eq!(verdict(&info(3.0, true, ""), 5, false), None);
+    }
+
+    #[test]
+    fn an_enabled_extension_at_rest_counts_as_running() {
+        assert_eq!(verdict(&info(2.0, true, ""), 5, true), Some(Ok(5)));
+    }
+
+    #[test]
+    fn switched_off_extensions_are_refused() {
+        let verdict = verdict(&info(2.0, false, ""), 5, true);
+        assert!(
+            matches!(verdict, Some(Err(NotRunning::Refused(reason))) if reason.contains("off"))
         );
     }
 

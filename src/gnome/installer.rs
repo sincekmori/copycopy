@@ -7,12 +7,13 @@
 //! log out and back in once (Wayland has no shell restart). The listener
 //! detects that case and prints a clear message.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use zbus::{Connection, Proxy, block_on};
+use zbus::{Connection, OwnedVariant, Proxy, block_on};
 
 /// UUID of the embedded extension (its install directory name).
 pub(crate) const EXTENSION_UUID: &str = "copycopy@sincekmori.github.io";
@@ -179,16 +180,32 @@ fn enable_extension() -> Result<(), String> {
 fn enable_via_shell() -> bool {
     async fn enable() -> zbus::Result<bool> {
         let connection = Connection::session().await?;
-        let proxy = Proxy::new(
-            &connection,
-            "org.gnome.Shell.Extensions",
-            "/org/gnome/Shell/Extensions",
-            "org.gnome.Shell.Extensions",
-        )
-        .await?;
-        proxy.call("EnableExtension", &(EXTENSION_UUID,)).await
+        let shell = shell_extensions(&connection).await?;
+        shell.call("EnableExtension", &(EXTENSION_UUID,)).await
     }
     block_on(enable()).unwrap_or(false)
+}
+
+/// The running shell's own interface to its extensions.
+async fn shell_extensions(connection: &Connection) -> zbus::Result<Proxy<'static>> {
+    Proxy::new(
+        connection,
+        "org.gnome.Shell",
+        "/org/gnome/Shell",
+        "org.gnome.Shell.Extensions",
+    )
+    .await
+}
+
+/// What the running shell says about the extension: its metadata and its
+/// state. Empty for an extension that was not there when the shell started.
+pub(crate) fn extension_info(
+    connection: &Connection,
+) -> zbus::Result<HashMap<String, OwnedVariant>> {
+    block_on(async {
+        let shell = shell_extensions(connection).await?;
+        shell.call("GetExtensionInfo", &(EXTENSION_UUID,)).await
+    })
 }
 
 /// The list with `uuid` appended, or `None` when it is already present.
