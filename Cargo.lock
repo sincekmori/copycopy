@@ -270,7 +270,7 @@ checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
 name = "copycopy"
-version = "0.4.5"
+version = "0.5.0"
 dependencies = [
  "clipboard-rs",
  "dispatch2",
