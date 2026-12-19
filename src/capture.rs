@@ -24,7 +24,7 @@ use clipboard_rs::{Clipboard, ClipboardContext, ContentFormat};
 
 use crate::CaptureHandler;
 use crate::config::Config;
-use crate::event::{CaptureEvent, Captured, RichFormat, WindowRect};
+use crate::event::{CaptureEvent, Captured, Rect, RichFormat, WindowPlacement};
 use crate::gate::CaptureGate;
 
 /// Foreground application context captured alongside the clipboard. Defaults to
@@ -36,23 +36,24 @@ pub(crate) struct Foreground {
     pub(crate) exec_name: String,
     pub(crate) exec_path: String,
     pub(crate) window_title: String,
-    pub(crate) window_rect: Option<WindowRect>,
+    pub(crate) window_placement: Option<WindowPlacement>,
     pub(crate) process_id: u32,
     pub(crate) url: Option<String>,
 }
 
 impl Foreground {
-    /// The snapshot of a window x-win read, with its browser URL where one
-    /// can be had.
-    fn of(info: x_win::WindowInfo) -> Self {
+    /// The snapshot of a window x-win read, on a [`desktop`] of this extent,
+    /// with its browser URL where one can be had.
+    fn of(info: x_win::WindowInfo, desktop: Option<Rect>) -> Self {
         let url = browser_url(&info);
         let at = info.position;
+        let window = Rect::from_bounds(at.x, at.y, at.width, at.height);
         Self {
             app_name: info.info.name,
             exec_name: info.info.exec_name,
             exec_path: info.info.path,
             window_title: info.title,
-            window_rect: WindowRect::from_bounds(at.x, at.y, at.width, at.height),
+            window_placement: WindowPlacement::new(window, desktop),
             process_id: info.info.process_id,
             url,
         }
@@ -106,13 +107,51 @@ fn browser_url(info: &x_win::WindowInfo) -> Option<String> {
     }
 }
 
+/// The smallest rectangle that encloses all monitors, in the space x-win reads
+/// windows in.
+#[cfg(target_os = "macos")]
+fn desktop() -> Option<Rect> {
+    use objc2_core_graphics::{CGDisplayBounds, CGGetActiveDisplayList, CGRectUnion};
+
+    let mut displays = [0; 32];
+    let mut count = 0; // and that it stays when there is no list to be had
+    unsafe { CGGetActiveDisplayList(displays.len() as u32, displays.as_mut_ptr(), &mut count) };
+    let all = displays
+        .into_iter()
+        .take(count as usize)
+        .map(|display| CGDisplayBounds(display))
+        .reduce(|a, b| CGRectUnion(a, b))?;
+    let [x, y, width, height] =
+        [all.origin.x, all.origin.y, all.size.width, all.size.height].map(|points| points as i32);
+    Rect::from_bounds(x, y, width, height)
+}
+
+/// Windows keeps that rectangle itself, as the bounds of its virtual screen.
+#[cfg(windows)]
+fn desktop() -> Option<Rect> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    // SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN
+    let [x, y, width, height] = [76, 77, 78, 79].map(|index| unsafe { GetSystemMetrics(index) });
+    Rect::from_bounds(x, y, width, height)
+}
+
+/// On X11 it is the root window, whose size is what rdev gives.
+#[cfg(target_os = "linux")]
+fn desktop() -> Option<Rect> {
+    let (width, height) = rdev::display_size().ok()?;
+    Rect::from_bounds(0, 0, width as i32, height as i32)
+}
+
 /// Windows/Linux: read window + browser URL together (any thread). macOS splits
 /// this (see its [`run_capture`]) to keep the slow URL lookup off the main
 /// thread.
 #[cfg(not(target_os = "macos"))]
 fn read_active_window() -> Foreground {
     match x_win::get_active_window() {
-        Ok(info) => Foreground::of(info),
+        Ok(info) => Foreground::of(info, desktop()),
         Err(e) => {
             eprintln!("[copycopy] get_active_window failed: {e:?}");
             Foreground::default()
@@ -678,7 +717,7 @@ pub(crate) fn build_event(fg: Foreground, content: Captured) -> CaptureEvent {
         exec_name: fg.exec_name,
         exec_path: fg.exec_path,
         window_title: fg.window_title,
-        window_rect: fg.window_rect,
+        window_placement: fg.window_placement,
         url: fg.url,
         process_id: fg.process_id,
         content,
@@ -762,7 +801,9 @@ fn run_capture(config: &Config, handler: &CaptureHandler, baseline: u64) {
     let info = run_on_main(|| x_win::get_active_window().ok());
     // Built here, off the main thread: the URL lookup spawns osascript, which
     // is slow but not main-thread-bound.
-    let fg = info.map(Foreground::of).unwrap_or_default();
+    let fg = info
+        .map(|info| Foreground::of(info, desktop()))
+        .unwrap_or_default();
     if should_skip(&fg, &config.denylist_exec_substrings) {
         return;
     }
@@ -1114,15 +1155,24 @@ mod tests {
     }
 
     #[test]
-    fn the_event_carries_the_windows_bounds() {
-        let fg = Foreground::of(x_win::WindowInfo {
+    fn the_event_carries_the_windows_placement() {
+        let info = x_win::WindowInfo {
             position: x_win::WindowPosition::new(-1440, 25, 800, 600, false),
             ..x_win::empty_entity()
-        });
+        };
+        let desktop = Rect::from_bounds(-1440, 0, 3360, 1080);
         assert_eq!(
-            build_event(fg, Captured::Empty).window_rect,
-            WindowRect::from_bounds(-1440, 25, 800, 600)
+            build_event(Foreground::of(info, desktop), Captured::Empty).window_placement,
+            WindowPlacement::new(Rect::from_bounds(-1440, 25, 800, 600), desktop)
         );
+    }
+
+    // Elsewhere there may be nothing to read where the tests run: no display is
+    // active on a Mac whose screen sleeps, and no X server runs in CI.
+    #[cfg(windows)]
+    #[test]
+    fn the_desktop_is_read() {
+        assert!(desktop().is_some());
     }
 
     #[test]

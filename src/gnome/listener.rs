@@ -19,7 +19,7 @@ use crate::capture::{
     Foreground, build_event, html_is_meaningfully_rich, png_dimensions, should_skip,
 };
 use crate::config::Config;
-use crate::event::{Captured, RichFormat, WindowRect};
+use crate::event::{Captured, Rect, RichFormat, WindowPlacement};
 use crate::gnome::installer::{self, InstallState};
 use crate::listener::report_failed;
 
@@ -29,6 +29,9 @@ const INTERFACE: &str = "io.github.sincekmori.copycopy";
 
 /// `TakeCapture` reply: (kind, mime, data, plain, app_name, wm_class, title, pid).
 type TakeCaptureReply = (String, String, Vec<u8>, String, String, String, String, u32);
+
+/// `GetWindowPlacement` reply: (window, desktop), (x, y, width, height) each.
+type WindowPlacementReply = ((i32, i32, i32, i32), (i32, i32, i32, i32));
 
 /// Blocking. Run this on a dedicated thread.
 pub(crate) fn start_listener(
@@ -108,7 +111,7 @@ fn run(
             Err(_) => continue,
         };
         // Before the capture is taken: the extension forgets it then.
-        let window_rect = window_rect(block_on(proxy.call("GetWindowRect", &serial)));
+        let placement = window_placement(block_on(proxy.call("GetWindowPlacement", &serial)));
         let reply: TakeCaptureReply = match block_on(proxy.call("TakeCapture", &serial)) {
             Ok(r) => r,
             Err(e) => {
@@ -116,7 +119,7 @@ fn run(
                 continue;
             }
         };
-        deliver(reply, window_rect, config, handler);
+        deliver(reply, placement, config, handler);
     }
     Ok(())
 }
@@ -199,18 +202,20 @@ fn verdict(
     }
 }
 
-/// The rect in a `GetWindowRect` reply. An extension before version 5, loaded
-/// until the next login, does not have the method: its captures have no rect.
-fn window_rect(reply: zbus::Result<(i32, i32, i32, i32)>) -> Option<WindowRect> {
-    let (x, y, width, height) = reply.ok()?;
-    WindowRect::from_bounds(x, y, width, height)
+/// The placement in a `GetWindowPlacement` reply. An extension before version
+/// 6, loaded until the next login, does not have the method: its captures have
+/// no placement.
+fn window_placement(reply: zbus::Result<WindowPlacementReply>) -> Option<WindowPlacement> {
+    let rect = |(x, y, width, height)| Rect::from_bounds(x, y, width, height);
+    let (window, desktop) = reply.ok()?;
+    WindowPlacement::new(rect(window), rect(desktop))
 }
 
 /// Hands one `TakeCapture` reply to the handler, unless it has expired or its
 /// app is denylisted.
 fn deliver(
     reply: TakeCaptureReply,
-    window_rect: Option<WindowRect>,
+    window_placement: Option<WindowPlacement>,
     config: &Config,
     handler: &CaptureHandler,
 ) {
@@ -224,7 +229,7 @@ fn deliver(
         exec_name: wm_class,
         exec_path: String::new(),
         window_title: title,
-        window_rect,
+        window_placement,
         process_id: pid,
         url: None,
     };
@@ -351,15 +356,23 @@ mod tests {
     }
 
     #[test]
-    fn the_window_rect_reaches_the_handler() {
+    fn the_window_placement_reaches_the_handler() {
         let (handler, seen) = recording();
-        let rect = window_rect(Ok((1920, 32, 800, 600)));
+        let placement = window_placement(Ok(((1920, 32, 800, 600), (0, 0, 3840, 1080))));
 
-        deliver(reply("text", b"hi"), rect, &Config::default(), &handler);
+        deliver(
+            reply("text", b"hi"),
+            placement,
+            &Config::default(),
+            &handler,
+        );
 
         assert_eq!(
-            seen.lock().unwrap()[0].window_rect,
-            WindowRect::from_bounds(1920, 32, 800, 600)
+            seen.lock().unwrap()[0].window_placement,
+            WindowPlacement::new(
+                Rect::from_bounds(1920, 32, 800, 600),
+                Rect::from_bounds(0, 0, 3840, 1080)
+            )
         );
     }
 
@@ -420,9 +433,9 @@ mod tests {
     }
 
     #[test]
-    fn an_extension_without_the_method_gives_no_rect() {
+    fn an_extension_without_the_method_gives_no_placement() {
         // Which error it is does not matter.
-        assert_eq!(window_rect(Err(zbus::Error::Unsupported)), None);
+        assert_eq!(window_placement(Err(zbus::Error::Unsupported)), None);
     }
 
     #[test]

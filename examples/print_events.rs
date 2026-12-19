@@ -26,7 +26,7 @@ fn main() {
         };
         println!(
             "[{}] {} / {} {:?} :: {}",
-            event.timestamp_ms, event.app_name, event.window_title, event.window_rect, summary
+            event.timestamp_ms, event.app_name, event.window_title, event.window_placement, summary
         );
     })
     .expect("failed to start capture");

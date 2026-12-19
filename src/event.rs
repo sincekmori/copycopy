@@ -63,27 +63,9 @@ pub enum Captured {
     Empty,
 }
 
-/// Where a window is on the desktop: the top-left corner of its frame and the
-/// frame's size.
-///
-/// The numbers are in the space the OS lays its monitors out in, so the monitor
-/// a window is on is the one whose rectangle contains the center of the frame.
-///
-/// | Platform | Origin: top-left corner of | Unit | Monitors in the same space |
-/// |---|---|---|---|
-/// | macOS | the main display | points | `CGDisplayBounds` (not `NSScreen`, which counts from the bottom) |
-/// | Windows | the primary monitor | physical pixels if the process is per-monitor DPI aware, else scaled by Windows | `GetMonitorInfo` |
-/// | Linux, X11 | the root window | pixels | RandR |
-/// | Linux, GNOME on Wayland | the whole monitor layout | logical pixels, or physical ones where Mutter's layout mode is `physical` | `org.gnome.Mutter.DisplayConfig`, `xdg_output` |
-///
-/// On macOS and Windows a monitor left of the origin or above it has negative
-/// coordinates, and so have the windows on it. A GUI toolkit may convert its
-/// list of monitors to a unit of its own; compare in the unit above.
-///
-/// On Windows the frame includes the invisible borders a window is resized by;
-/// on X11 it leaves out the title bar and the borders the window manager draws.
+/// A rectangle in the space a [`WindowPlacement`] is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WindowRect {
+pub struct Rect {
     /// Left edge.
     pub x: i32,
     /// Top edge; `y` grows downwards on every platform.
@@ -94,7 +76,7 @@ pub struct WindowRect {
     pub height: i32,
 }
 
-impl WindowRect {
+impl Rect {
     /// The rect with these bounds, or `None` when they enclose nothing: that
     /// is how both x-win and the GNOME Shell extension report a window that is
     /// not there or whose bounds cannot be read.
@@ -104,6 +86,86 @@ impl WindowRect {
             y,
             width,
             height,
+        })
+    }
+}
+
+/// Where a window was, and the extent of the desktop it was on.
+///
+/// Both are in the space the OS lays its monitors out in:
+///
+/// | Platform | Origin: top-left corner of | Unit | Monitors in the same space |
+/// |---|---|---|---|
+/// | macOS | the main display | points | `CGDisplayBounds` (not `NSScreen`, which counts from the bottom) |
+/// | Windows | the primary monitor | physical pixels if the process is per-monitor DPI aware, else scaled by Windows | `GetMonitorInfo` |
+/// | Linux, X11 | the root window | pixels | RandR |
+/// | Linux, GNOME on Wayland | the whole monitor layout | logical pixels, or physical ones where Mutter's layout mode is `physical` | `org.gnome.Mutter.DisplayConfig`, `xdg_output` |
+///
+/// On macOS and Windows a monitor left of the origin or above it has negative
+/// coordinates, and so have the windows on it.
+///
+/// # In the unit of a GUI toolkit
+///
+/// A toolkit may count the same monitors in a unit of its own, and on GNOME
+/// Wayland a setting decides which unit this one is. Where the center of the
+/// window lies between the edges of the desktop does not depend on the unit,
+/// so that is what tells the monitor. To bring the window into the unit of the
+/// toolkit, take the rectangle that encloses all monitors there: its size
+/// divided by the size of [`desktop`](Self::desktop) is the factor.
+///
+/// ```
+/// use copycopy::{Rect, WindowPlacement};
+///
+/// /// The window's left, top, width and height in the unit of a toolkit,
+/// /// `monitors` being those of the rectangle that encloses all monitors there.
+/// fn in_toolkit_unit(at: WindowPlacement, monitors: [f64; 4]) -> [f64; 4] {
+///     let [left, top, width, height] = monitors;
+///     let across = width / f64::from(at.desktop.width);
+///     let down = height / f64::from(at.desktop.height);
+///     [
+///         left + f64::from(at.window.x - at.desktop.x) * across,
+///         top + f64::from(at.window.y - at.desktop.y) * down,
+///         f64::from(at.window.width) * across,
+///         f64::from(at.window.height) * down,
+///     ]
+/// }
+///
+/// // A monitor of 3840x2160 and one of 1920x1080 to its right, in physical
+/// // pixels. GTK on X11 divides those by its scale factor, 2 here: there the
+/// // second one starts at 1920, and the two together measure 2880x1080.
+/// let placement = WindowPlacement {
+///     window: Rect { x: 4000, y: 200, width: 800, height: 600 },
+///     desktop: Rect { x: 0, y: 0, width: 5760, height: 2160 },
+/// };
+/// assert_eq!(
+///     in_toolkit_unit(placement, [0.0, 0.0, 2880.0, 1080.0]),
+///     [2000.0, 100.0, 400.0, 300.0],
+/// );
+/// ```
+///
+/// This holds for a toolkit that counts all monitors in one unit. Where it
+/// multiplies each of them by that monitor's own scale factor, as Tauri does on
+/// macOS, divide them by it first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    /// The window's frame.
+    ///
+    /// On Windows it includes the invisible borders a window is resized by; on
+    /// X11 it leaves out the title bar and the borders the window manager
+    /// draws. The monitor the window was on is the one that contains its
+    /// center, or the nearest one when the center is off the desktop.
+    pub window: Rect,
+    /// The smallest rectangle that encloses all monitors.
+    pub desktop: Rect,
+}
+
+impl WindowPlacement {
+    /// The placement of a window, or `None` unless both could be read: one
+    /// says little without the other.
+    pub(crate) fn new(window: Option<Rect>, desktop: Option<Rect>) -> Option<Self> {
+        Some(Self {
+            window: window?,
+            desktop: desktop?,
         })
     }
 }
@@ -121,12 +183,12 @@ pub struct CaptureEvent {
     pub exec_path: String,
     /// Foreground window title (empty if unavailable / lacking permission).
     pub window_title: String,
-    /// Where the foreground window was at the trigger, in the coordinates
-    /// [`WindowRect`] describes. `None` when there was no window or its bounds
-    /// could not be read, and on GNOME Wayland while an extension older than
-    /// version 5 is loaded (see
+    /// Where the foreground window was at the trigger, along with the extent of
+    /// the desktop. `None` when there was no window or the bounds could not be
+    /// read, and on GNOME Wayland while an extension older than version 6 is
+    /// loaded (see
     /// [`TriggerStatus::GnomeExtensionOutdated`](crate::TriggerStatus::GnomeExtensionOutdated)).
-    pub window_rect: Option<WindowRect>,
+    pub window_placement: Option<WindowPlacement>,
     /// Browser URL when the foreground app is a supported chromium browser
     /// (Windows and macOS; always `None` on Linux).
     pub url: Option<String>,
@@ -143,21 +205,35 @@ mod tests {
 
     #[test]
     fn bounds_that_enclose_nothing_are_no_rect() {
-        assert_eq!(WindowRect::from_bounds(10, 20, 0, 600), None);
-        assert_eq!(WindowRect::from_bounds(10, 20, 800, 0), None);
+        assert_eq!(Rect::from_bounds(10, 20, 0, 600), None);
+        assert_eq!(Rect::from_bounds(10, 20, 800, 0), None);
+    }
+
+    #[test]
+    fn a_placement_takes_both_the_window_and_the_desktop() {
+        let rect = Rect::from_bounds(0, 0, 1920, 1080);
+        assert!(WindowPlacement::new(rect, rect).is_some());
+        assert_eq!(WindowPlacement::new(rect, None), None);
+        assert_eq!(WindowPlacement::new(None, rect), None);
     }
 
     // The event is part of the host's IPC contract (forwarded to webviews), so
     // the serialized shape is load-bearing.
     #[test]
-    fn the_window_rect_is_serialized_with_the_event() {
+    fn the_window_placement_is_serialized_with_the_event() {
         let fg = Foreground {
-            window_rect: WindowRect::from_bounds(-1440, 25, 800, 600),
+            window_placement: WindowPlacement::new(
+                Rect::from_bounds(-1440, 25, 800, 600),
+                Rect::from_bounds(-1440, 0, 3360, 1080),
+            ),
             ..Default::default()
         };
         assert_eq!(
-            serde_json::to_value(build_event(fg, Captured::Empty)).unwrap()["window_rect"],
-            serde_json::json!({ "x": -1440, "y": 25, "width": 800, "height": 600 })
+            serde_json::to_value(build_event(fg, Captured::Empty)).unwrap()["window_placement"],
+            serde_json::json!({
+                "window": { "x": -1440, "y": 25, "width": 800, "height": 600 },
+                "desktop": { "x": -1440, "y": 0, "width": 3360, "height": 1080 }
+            })
         );
     }
 }
