@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/sincekmori/copycopy/compare/v0.4.5...v0.5.0) - 2026-12-20
+
+### Added
+
+- [**breaking**] every capture says where the foreground window was and how far all monitors reach, as CaptureEvent::window_placement in the coordinates the OS lays its monitors out in, so that a host finds the window's monitor whatever unit its GUI toolkit counts in, and the GNOME Shell extension loads on GNOME 51 and keeps each capture's own window when two overlap
+
+### Fixed
+
+- when GNOME Shell does not run the extension the trigger status says why instead of always asking for another login, and an application started along with the shell waits for the extension instead of reporting it missing
+
+### Other
+
+- *(deps)* move the GNOME backend from zbus 5 to zbus 6, which takes 37 crates out of the Linux build, needs Rust 1.89, and makes the listener report a session bus that went away
+
 ## [0.4.5](https://github.com/sincekmori/copycopy/compare/v0.4.4...v0.4.5) - 2026-11-17
 
 ### Fixed
