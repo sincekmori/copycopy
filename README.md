@@ -68,13 +68,15 @@ pub struct CaptureEvent {
     pub exec_name: String,
     pub exec_path: String,
     pub window_title: String,
-    pub window_rect: Option<WindowRect>,
+    pub window_placement: Option<WindowPlacement>,
     pub url: Option<String>,   // chromium browsers only; None on Linux
     pub process_id: u32,
     pub content: Captured,
 }
 
-pub struct WindowRect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+pub struct WindowPlacement { pub window: Rect, pub desktop: Rect }   // desktop: all monitors together
+
+pub struct Rect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
 
 pub enum Captured {
     Text { text: String },
@@ -103,8 +105,8 @@ For an app that does not flag its copies, use `denylist_exec_substrings` (see [C
 
 ### Where the window was
 
-`window_rect` is the frame of the foreground window at the trigger, in the coordinates the OS lays its monitors out in, with `y` growing downwards.
-The monitor the window was on is therefore the one whose rectangle contains the center of the frame.
+`window_placement` holds two rectangles, both as of the trigger: `window` is the frame of the foreground window, and `desktop` is the smallest rectangle that encloses all monitors.
+They are in the coordinates the OS lays its monitors out in, with `y` growing downwards.
 
 | Platform | Origin: top-left corner of | Unit |
 |----------|----------------------------|------|
@@ -113,8 +115,12 @@ The monitor the window was on is therefore the one whose rectangle contains the 
 | Linux — X11 | the root window | pixels |
 | Linux — GNOME on Wayland | the whole monitor layout | logical pixels, or physical ones where Mutter's layout mode is `physical` |
 
-`window_rect` is `None` when there was no window or its bounds could not be read.
-The documentation of `WindowRect` adds which API gives the monitors in these coordinates, and what each platform counts as the frame.
+A GUI toolkit may count the same monitors in a unit of its own: GTK on X11, for one, divides pixels by its scale factor.
+Where the center of `window` lies between the edges of `desktop` does not depend on the unit, so that is what tells you the monitor.
+To bring `window` into the unit of your toolkit, take the rectangle that encloses all monitors there: its size divided by the size of `desktop` is the factor.
+The documentation of `WindowPlacement` has the code for that, which API gives the monitors in the coordinates above, and what each platform counts as the frame.
+
+`window_placement` is `None` when there was no window or the bounds could not be read.
 
 ## Where the processing goes
 
@@ -228,7 +234,7 @@ How it works:
 Things to know:
 
 - **First run requires one logout/login.** GNOME Shell only loads newly installed extensions at login (Wayland has no shell restart). The listener prints a clear message on stderr when the extension is installed but not yet loaded, and reports it as `TriggerStatus::GnomeExtensionAwaitingLogin` via `start_with_status` (see [Trigger status](#trigger-status)) so a GUI host can tell the user. Subsequent runs need nothing. When another login would not help — the extension does not support the GNOME version, it failed, or extensions are switched off — the report is `TriggerStatus::Failed` with the reason instead.
-- **An updated extension takes over at the next login, too.** Until then the older version keeps capturing, reported as `TriggerStatus::GnomeExtensionOutdated`, and `window_rect` is `None` if that version is older than 5.
+- **An updated extension takes over at the next login, too.** Until then the older version keeps capturing, reported as `TriggerStatus::GnomeExtensionOutdated`, and `window_placement` is `None` if that version is older than 6.
 - **Supported GNOME versions: 45–51 declared, verified on GNOME 46 (a desktop session), 50 and 51 (a headless shell).** GNOME's `shell-version` metadata has no range syntax — each major must be listed explicitly, or the extension is disabled at login on that version. GNOME releases a new major every March and September; each release gets the new major appended and a patch release of this crate, and the auto-installer upgrades existing installs by version comparison, so staying current only takes a `cargo update`. (GNOME 44 and older are out: they use a different, pre-ESM extension entry point.)
 - **Screenshots don't trigger.** GNOME's PrtSc writes the clipboard once, and one clipboard write is a single copy by definition. The macOS-style "screenshot, then Ctrl+C+C to grab it" flow is out of scope on this backend — copy an image from an app (two Ctrl+C presses) instead.
 - `CaptureEvent.exec_path` is empty and `url` is `None` on this backend; `exec_name` carries the window's `wm_class`.

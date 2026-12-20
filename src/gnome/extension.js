@@ -21,7 +21,7 @@
 // overwrites older installed copies by version comparison, so consumers only
 // need the crate update. Declared 45-51 (45+ share this ESM entry point and
 // every API used here: Meta.Selection owner-changed, St.Clipboard
-// get_mimetypes/get_content, global.display.focus_window,
+// get_mimetypes/get_content, global.display.focus_window/get_size,
 // Meta.Window.get_frame_rect, Gio.DBusExportedObject); verified on a real
 // GNOME 46 (Ubuntu 24.04) session, and in a headless shell on 50 and 51.
 //
@@ -145,12 +145,10 @@ const IFACE_XML = `
       <arg type="s" direction="out" name="title"/>
       <arg type="u" direction="out" name="pid"/>
     </method>
-    <method name="GetWindowRect">
+    <method name="GetWindowPlacement">
       <arg type="u" direction="in" name="serial"/>
-      <arg type="i" direction="out" name="x"/>
-      <arg type="i" direction="out" name="y"/>
-      <arg type="i" direction="out" name="width"/>
-      <arg type="i" direction="out" name="height"/>
+      <arg type="(iiii)" direction="out" name="window"/>
+      <arg type="(iiii)" direction="out" name="desktop"/>
     </method>
     <method name="GetVersion">
       <arg type="u" direction="out" name="version"/>
@@ -391,12 +389,14 @@ export default class CopycopyExtension extends Extension {
             return null;
         const app = Shell.WindowTracker.get_default().get_window_app(win);
         const {x, y, width, height} = win.get_frame_rect();
+        // The size of all monitors together, which Mutter lays out from (0, 0).
+        const desktop = global.display.get_size();
         return {
             appName: app?.get_name() ?? '',
             wmClass: win.get_wm_class() ?? '',
             title: win.get_title() ?? '',
             pid: Math.max(win.get_pid() ?? 0, 0),
-            rect: [x, y, width, height],
+            placement: [[x, y, width, height], [0, 0, ...desktop]],
         };
     }
 
@@ -426,11 +426,13 @@ export default class CopycopyExtension extends Extension {
         ];
     }
 
-    // The frame, at the trigger, of the window a pending capture came from. To
-    // be asked for before TakeCapture, which ends the capture. All zeros when
-    // there was no window or there is no such capture.
-    GetWindowRect(serial) {
-        return this._pending.get(serial)?.fg?.rect ?? [0, 0, 0, 0];
+    // The frame of the window a pending capture came from and the extent of
+    // the desktop, both at the trigger, as x, y, width and height. To be asked
+    // for before TakeCapture, which ends the capture. All zeros when there was
+    // no window or there is no such capture.
+    GetWindowPlacement(serial) {
+        const nowhere = [0, 0, 0, 0];
+        return this._pending.get(serial)?.fg?.placement ?? [nowhere, nowhere];
     }
 
     GetVersion() {
