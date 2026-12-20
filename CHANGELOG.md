@@ -11,8 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- [**breaking**] a capture says how far all monitors reach along with where the foreground window was, as CaptureEvent::window_placement in place of the window_rect that was never released, so that a host finds the window's monitor whatever unit its GUI toolkit counts in
-- [**breaking**] every capture says where the foreground window was, as CaptureEvent::window_rect in the coordinates the OS lays its monitors out in, and the GNOME Shell extension loads on GNOME 51 and keeps each capture's own window when two overlap
+- [**breaking**] every capture says where the foreground window was and how far all monitors reach, as CaptureEvent::window_placement in the coordinates the OS lays its monitors out in, so that a host finds the window's monitor whatever unit its GUI toolkit counts in, and the GNOME Shell extension loads on GNOME 51 and keeps each capture's own window when two overlap
 
 ### Fixed
 
