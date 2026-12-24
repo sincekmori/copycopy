@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/sincekmori/copycopy/compare/v0.5.0...v0.5.1) - 2026-12-24
+
+### Other
+
+- *(deps)* bump the cargo group across 1 directory with 15 updates
+- have Dependabot's updater run the current stable cargo through rust-toolchain.toml, so that the minimum publish age of one day also holds for the versions it writes to Cargo.lock
+
 ## [0.5.0](https://github.com/sincekmori/copycopy/compare/v0.4.5...v0.5.0) - 2026-12-20
 
 ### Added
