@@ -1,0 +1,8 @@
+# For Dependabot. Its updater comes with a cargo older than 1.100, which ignores
+# the release-age policy in .cargo/config.toml, but it runs the toolchain that
+# this file names. CI runs stable with or without it.
+#
+# Of no use once the updater is on 1.100 itself: see the `rust:` image in
+# cargo/Dockerfile of dependabot/dependabot-core.
+[toolchain]
+channel = "stable"
