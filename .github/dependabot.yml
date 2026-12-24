@@ -1,11 +1,9 @@
 version: 2
 # No `cooldown`: Dependabot's own default applies (the release-age policy is in
 # .cargo/config.toml). It delays what Dependabot proposes, not what cargo then
-# locks: for a transitive dependency cargo picks the version, and the floor in
-# .cargo/config.toml only binds a cargo from 1.100 on. Until Dependabot's
-# updater runs one (the `rust:` image in cargo/Dockerfile of
-# dependabot/dependabot-core), check the publish dates in a cargo pull
-# request's Cargo.lock diff before merging it.
+# locks: for a transitive dependency cargo picks the version, and what holds it
+# back there is the floor in .cargo/config.toml. Dependabot's updater respects
+# that floor because of rust-toolchain.toml.
 updates:
   - package-ecosystem: cargo
     directory: "/"

@@ -14,7 +14,7 @@ categories = ["os", "os::macos-apis", "os::linux-apis", "os::windows-apis", "api
 # compares the packaged files against the registry, so shipping them would
 # turn every edit to them (typos bumps, dependabot.yml, deny.toml) into a
 # release.
-exclude = ["/.*", "/CONTRIBUTING.md", "/deny.toml", "/release-plz.toml"]
+exclude = ["/.*", "/CONTRIBUTING.md", "/deny.toml", "/release-plz.toml", "/rust-toolchain.toml"]
 
 [lints.rust]
 missing_docs = "warn"

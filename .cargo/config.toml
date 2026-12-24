@@ -3,8 +3,8 @@
 #
 # It is the floor for every version that enters Cargo.lock: cargo only picks a
 # version once it has been public for this long, unless it is already locked.
-# Respected as of Cargo 1.100, so also by the cargo that Dependabot's updater
-# runs once that is on 1.100.
+# Respected as of Cargo 1.100; an older one ignores it. Dependabot's updater runs
+# one that respects it because of rust-toolchain.toml.
 #
 # For a fix that cannot wait:
 #   CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <version>
