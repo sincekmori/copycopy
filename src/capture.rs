@@ -116,6 +116,10 @@ fn desktop() -> Option<Rect> {
     let mut displays = [0; 32];
     let mut count = 0; // and that it stays when there is no list to be had
     unsafe { CGGetActiveDisplayList(displays.len() as u32, displays.as_mut_ptr(), &mut count) };
+    #[allow(
+        clippy::redundant_closure,
+        reason = "Rust 1.89 takes no extern fn where a closure is expected"
+    )]
     let all = displays
         .into_iter()
         .take(count as usize)
