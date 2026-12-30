@@ -44,6 +44,29 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # The other jobs run the latest stable Rust, so they cannot tell whether the
+  # crate still builds with the rust-version that Cargo.toml promises. On every
+  # OS, because each one has code of its own.
+  msrv:
+    name: minimum supported Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - name: install X11 headers (rdev build dependency)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxtst-dev libxi-dev
+      # Reads rust-version, installs that toolchain and runs cargo check with it.
+      - run: cargo hack check --rust-version --all-targets --locked
+
   # What a pull request can break. Advisories are checked in advisories.yml.
   deny:
     name: cargo-deny (bans licenses sources)

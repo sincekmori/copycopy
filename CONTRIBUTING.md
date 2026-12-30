@@ -31,6 +31,7 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+cargo hack check --rust-version --all-targets --locked    # cargo install cargo-hack
 cargo deny check bans licenses sources    # cargo install cargo-deny
 typos                                     # cargo install typos-cli
 ```
