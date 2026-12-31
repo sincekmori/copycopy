@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/sincekmori/copycopy/compare/v0.5.1...v0.5.2) - 2026-12-31
+
+### Other
+
+- *(deps)* bump the cargo group with 16 updates
+- allow clippy::redundant_closure where macOS adds up the monitors, since the replacement that clippy 1.101 asks for does not compile on the minimum supported Rust 1.89, so that the CI on main passes again
+
 ## [0.5.1](https://github.com/sincekmori/copycopy/compare/v0.5.0...v0.5.1) - 2026-12-24
 
 ### Other
